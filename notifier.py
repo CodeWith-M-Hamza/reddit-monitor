@@ -9,15 +9,12 @@ import os
 
 load_dotenv()
 
-# i just want to add sender mail and password and receiver mail in .env file and import overhere
-
 # ----------------------
 # Configuration
 # ----------------------
 SENDER_EMAIL    = os.getenv("SENDER_EMAIL")       # Your Gmail address
 SENDER_PASSWORD = os.getenv("SENDER_PASSWORD")     # Gmail App Password (NOT your real password)
 RECEIVER_EMAIL  = os.getenv("RECEIVER_EMAIL")     # Who
-
 SMTP_SERVER     = "smtp.gmail.com"
 SMTP_PORT       = 587
 

@@ -56,3 +56,4 @@ Thumbs.db
 # ----------------------
 seen_posts.json
 ai_filter.py
+Mongodb.py 
