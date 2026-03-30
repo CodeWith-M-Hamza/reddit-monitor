@@ -26,7 +26,7 @@ def run_pipeline():
     try:
         logging.info("🔄 Starting new fetch cycle...")
 
-        # Step 1: Fetch new posts
+        # Step 1: Fetch new posts from MongoDB-aware fetcher
         posts = fetch_new_posts()
         logging.info(f"Fetched {len(posts)} new posts")
 
@@ -83,12 +83,15 @@ def run_pipeline():
 
 
 # -------------------------------
-# LOOP (REAL-TIME STYLE)
+# LOOP (REAL-TIME STYLE) with graceful shutdown
 # -------------------------------
 if __name__ == "__main__":
     print("🚀 Reddit Monitor Started...\n")
-
-    while True:
-        run_pipeline()
-        print("\n⏳ Waiting 60 seconds...\n")
-        time.sleep(60)
+    try:
+        while True:
+            run_pipeline()
+            print("\n⏳ Waiting 60 seconds...\n")
+            time.sleep(60)
+    except KeyboardInterrupt:
+        print("\n🛑 Reddit Monitor stopped by user.")
+        logging.info("Reddit Monitor stopped by user.")

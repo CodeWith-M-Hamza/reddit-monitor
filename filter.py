@@ -1,19 +1,25 @@
 
-
 import re
 import json
 import requests
 import logging
+from dotenv import load_dotenv
+import os
+
+# ✅ Import DB from central module
+from mongodb_client import post_collection
+
+load_dotenv()
 
 # ----------------------
 # Configuration
 # ----------------------
-OPENROUTER_API_KEY = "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"  # 🔑 Replace with your key
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
-FREE_MODEL         = "gpt-4o-mini"  # ✅ Free model on OpenRouter
+FREE_MODEL = "gpt-4o-mini"
 
 # ----------------------
-# Keyword Filter (fast pre-filter — no API cost)
+# Keyword Filter
 # ----------------------
 KEYWORDS = [
     r"contract[s]?", r"agreement[s]?", r"\bnda\b", r"non[- ]?disclosure",
@@ -31,36 +37,25 @@ KEYWORDS = [
 
 KEYWORD_REGEX = re.compile("|".join(KEYWORDS), re.IGNORECASE)
 
+
 def keyword_match(post):
-    full_text = f"{post['title']} {post['content']}"
+    full_text = f"{post.get('title', '')} {post.get('content', '')}"
     match = KEYWORD_REGEX.search(full_text)
-    print(f"DEBUG keyword: '{post['title']}' -> match: {bool(match)}")
+    print(f"DEBUG keyword: '{post.get('title', '')}' -> {bool(match)}")
     return bool(match)
 
+
 # ----------------------
-# AI Filter via OpenRouter (semantic check)
+# AI Filter
 # ----------------------
 def ai_is_relevant(post):
-    """
-    Uses OpenRouter free model to semantically decide if a post
-    is relevant to legal/contract issues — even if no keywords match.
-    """
-    prompt = f"""You are a legal content classifier. Decide if this Reddit post is relevant to any of these topics:
-- Contracts, agreements, NDAs
-- Legal disputes, lawsuits, court
-- Non-payment, invoice issues, client disputes
-- Freelancer or business legal problems
-- Employment disputes, wrongful termination
-- Fraud, scams, breach of trust in business
+    prompt = f"""Classify if this Reddit post is related to legal/contract issues.
 
-Reddit Post:
-Title: {post['title']}
-Content: {post['content'][:500]}
+Title: {post.get('title', '')}
+Content: {post.get('content', '')[:500]}
 
-Reply with ONLY a valid JSON object, no extra text, no markdown:
-{{"relevant": true, "reason": "one line reason"}}
-or
-{{"relevant": false, "reason": "one line reason"}}"""
+Return ONLY JSON:
+{{"relevant": true/false, "reason": "short reason"}}"""
 
     try:
         response = requests.post(
@@ -68,67 +63,85 @@ or
             headers={
                 "Authorization": f"Bearer {OPENROUTER_API_KEY}",
                 "Content-Type": "application/json",
-                "HTTP-Referer": "https://reddit-monitor.local",  # required by OpenRouter
-                "X-Title": "Reddit Legal Monitor"                # optional but recommended
+                "HTTP-Referer": "https://reddit-monitor.local",
+                "X-Title": "Reddit Monitor"
             },
             json={
                 "model": FREE_MODEL,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": prompt
-                    }
-                ],
-                "max_tokens": 100,
-                "temperature": 0  # deterministic output for classification
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0,
+                "max_tokens": 100
             },
             timeout=15
         )
 
         result = response.json()
+        raw = result["choices"][0]["message"]["content"].strip()
 
-        # Extract text from OpenRouter response
-        raw_text = result["choices"][0]["message"]["content"].strip()
+        raw = raw.replace("```json", "").replace("```", "").strip()
+        parsed = json.loads(raw)
 
-        # Clean markdown fences if model adds them
-        raw_text = raw_text.replace("```json", "").replace("```", "").strip()
-
-        parsed = json.loads(raw_text)
-        is_relevant = parsed.get("relevant", False)
-        reason = parsed.get("reason", "")
-
-        print(f"DEBUG AI: '{post['title']}' -> relevant: {is_relevant} | reason: {reason}")
-        return is_relevant
-
-    except requests.exceptions.Timeout:
-        logging.warning(f"AI filter timeout for post '{post['title']}'")
-        print(f"DEBUG AI: timeout for '{post['title']}' — skipping")
-        return False
-
-    except json.JSONDecodeError as e:
-        logging.warning(f"AI filter JSON parse error for '{post['title']}': {e}")
-        print(f"DEBUG AI: JSON parse error for '{post['title']}' — skipping")
-        return False
+        return parsed.get("relevant", False), parsed.get("reason", "")
 
     except Exception as e:
-        logging.warning(f"AI filter failed for post '{post['title']}': {e}")
-        print(f"DEBUG AI error for '{post['title']}': {e}")
-        return False  # If AI fails, skip the post safely
+        logging.warning(f"AI error: {e}")
+        return False, "error"
+
 
 # ----------------------
-# Combined Filter (Keyword first, then AI)
+# Combined Logic
 # ----------------------
 def is_relevant(post):
-    """
-    Two-stage filtering:
-    Stage 1 — Fast keyword check (free, no API call)
-    Stage 2 — If keyword misses, use OpenRouter AI for semantic match
-    """
-    if keyword_match(post):
-        return True  # Keyword matched — no API call needed
+    # Skip already processed posts
+    if post.get("relevant") is True:
+        return True, post.get("ai_reason", "cached")
 
-    # Keyword missed — ask AI
+    if keyword_match(post):
+        return True, "keyword_match"
+
     return ai_is_relevant(post)
 
-def filter_posts(posts):
-    return [post for post in posts if is_relevant(post)]
+
+# ----------------------
+# Main Filter Function
+# ----------------------
+def filter_posts(posts, save_to_db=True):
+    filtered = []
+
+    for post in posts:
+        relevant, reason = is_relevant(post)
+
+        post["relevant"] = relevant
+        post["ai_reason"] = reason
+
+        # ✅ Save to MongoDB (via central module)
+        if save_to_db:
+            post_collection.update_one(
+                {"url": post["url"]},
+                {
+                    "$set": {
+                        "relevant": relevant,
+                        "ai_reason": reason
+                    }
+                },
+                upsert=True
+            )
+
+        if relevant:
+            filtered.append(post)
+
+    print(f"Filtered {len(filtered)} / {len(posts)} relevant posts")
+
+    return filtered
+
+
+# ----------------------
+# Load Unprocessed Posts
+# ----------------------
+def load_unprocessed_posts():
+    return list(post_collection.find({"relevant": {"$exists": False}}))
+
+if __name__ == "__main__":
+    unprocessed = load_unprocessed_posts()
+    print(f"Loaded {len(unprocessed)} unprocessed posts from DB")
+    filter_posts(unprocessed)
